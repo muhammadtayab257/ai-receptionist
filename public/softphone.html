@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aria — Browser Softphone</title>
+  <!-- Twilio Voice SDK, served from our own backend -->
+  <script src="/softphone/sdk/twilio.min.js"></script>
+  <style>
+    :root { --brand:#6d5efc; --brand2:#8b7dff; --ok:#16a34a; --bad:#dc2626; --ink:#0f172a; --muted:#64748b; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(1200px 600px at 50% -10%, #efeaff 0%, #f7f8fc 55%);
+      color: var(--ink);
+    }
+    .card {
+      width: 380px; background: #fff; border-radius: 22px; padding: 30px 28px;
+      box-shadow: 0 20px 60px rgba(80,70,180,.18); text-align: center;
+    }
+    .logo { font-weight: 800; font-size: 26px; letter-spacing:-.5px; }
+    .logo span { color: var(--brand); }
+    .sub { color: var(--muted); font-size: 14px; margin: 4px 0 22px; }
+    .status {
+      display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:600;
+      padding:7px 14px; border-radius:999px; background:#f1f0fb; color:var(--brand); margin-bottom:22px;
+    }
+    .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); }
+    .dot.live { background: var(--ok); box-shadow:0 0 0 4px rgba(22,163,74,.15); }
+    .dot.ring { background: var(--brand); animation: pulse 1s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+    .btns { display:flex; gap:12px; justify-content:center; margin-bottom:18px; }
+    button {
+      border:0; border-radius:14px; padding:14px 22px; font-size:15px; font-weight:700;
+      cursor:pointer; transition:.15s transform, .15s opacity; min-width:120px;
+    }
+    button:active { transform: scale(.97); }
+    button:disabled { opacity:.4; cursor:not-allowed; }
+    .call { background: linear-gradient(135deg,var(--brand),var(--brand2)); color:#fff; }
+    .hang { background: var(--bad); color:#fff; }
+    .mute { background:#eef0f6; color:var(--ink); }
+    .log {
+      text-align:left; background:#0f172a; color:#cbd5e1; font:12px/1.6 ui-monospace,Menlo,monospace;
+      border-radius:12px; padding:12px 14px; height:150px; overflow:auto; margin-top:8px;
+    }
+    .log .t { color:#7dd3fc; }
+    .hint { font-size:12px; color:var(--muted); margin-top:14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">Ari<span>a</span></div>
+    <div class="sub">Browser softphone — call the AI receptionist</div>
+
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">Initializing…</span></div>
+
+    <div class="btns">
+      <button class="call" id="callBtn" disabled>📞 Call Aria</button>
+      <button class="hang" id="hangBtn" disabled>✕ Hang up</button>
+    </div>
+    <div class="btns">
+      <button class="mute" id="muteBtn" disabled>🔇 Mute</button>
+    </div>
+
+    <div class="log" id="log"></div>
+    <div class="hint">Allow microphone access when prompted. You're calling <b>Michigan Demo Clinic</b>.</div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const dot = $('dot'), statusText = $('statusText');
+    const callBtn = $('callBtn'), hangBtn = $('hangBtn'), muteBtn = $('muteBtn');
+    let device, activeCall, muted = false;
+
+    function log(msg, isEvent) {
+      const el = $('log');
+      const time = new Date().toLocaleTimeString();
+      el.innerHTML += `<div><span class="t">${time}</span> ${msg}</div>`;
+      el.scrollTop = el.scrollHeight;
+    }
+    function setStatus(text, kind) {
+      statusText.textContent = text;
+      dot.className = 'dot' + (kind ? ' ' + kind : '');
+    }
+
+    async function init() {
+      try {
+        log('Requesting access token…');
+        const res = await fetch('/api/voice/token');
+        const body = await res.json();
+        if (!body.success) throw new Error(body.message || 'token error');
+
+        device = new Twilio.Device(body.data.token, { codecPreferences: ['opus', 'pcmu'] });
+
+        device.on('registered', () => log('Device ready'));
+        device.on('error', (e) => { log('⚠️ ' + (e.message || e)); setStatus('Error', ''); });
+        device.on('tokenWillExpire', async () => {
+          const r = await fetch('/api/voice/token'); const b = await r.json();
+          if (b.success) device.updateToken(b.data.token);
+        });
+
+        await device.register();
+        setStatus('Ready to call', 'live');
+        callBtn.disabled = false;
+        log('Ready. Click "Call Aria".');
+      } catch (e) {
+        setStatus('Setup failed', '');
+        log('❌ ' + e.message);
+        log('Is the softphone configured? (API key + TwiML app)');
+      }
+    }
+
+    callBtn.onclick = async () => {
+      try {
+        setStatus('Connecting…', 'ring');
+        log('Dialing Aria…');
+        activeCall = await device.connect({ params: {} });
+
+        activeCall.on('accept', () => { setStatus('On call', 'live'); log('📞 Connected — say hello!'); });
+        activeCall.on('disconnect', () => { endUi('Call ended'); });
+        activeCall.on('cancel', () => endUi('Call cancelled'));
+        activeCall.on('reject', () => endUi('Call rejected'));
+
+        callBtn.disabled = true; hangBtn.disabled = false; muteBtn.disabled = false;
+      } catch (e) {
+        setStatus('Ready to call', 'live'); log('❌ ' + e.message);
+      }
+    };
+
+    hangBtn.onclick = () => { if (activeCall) activeCall.disconnect(); };
+
+    muteBtn.onclick = () => {
+      if (!activeCall) return;
+      muted = !muted; activeCall.mute(muted);
+      muteBtn.textContent = muted ? '🔊 Unmute' : '🔇 Mute';
+      log(muted ? 'Muted' : 'Unmuted');
+    };
+
+    function endUi(msg) {
+      log('— ' + msg + ' —');
+      setStatus('Ready to call', 'live');
+      callBtn.disabled = false; hangBtn.disabled = true; muteBtn.disabled = true;
+      muted = false; muteBtn.textContent = '🔇 Mute'; activeCall = null;
+    }
+
+    init();
+  </script>
+</body>
+</html>
